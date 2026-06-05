@@ -200,6 +200,128 @@ function sendMonthlyReportByMail() {
   sendReportByMail("月報", "月報");
 }
 
+function sendAnnualAssetReportByMail(sheetName = "年報個別", rangeA1 = "A2:L5") {
+  const report = generateAnnualAssetReport(sheetName, rangeA1);
+  const subject = `${sheetName} 年次金融資産レポート`;
+  const body = `以下は ${sheetName} の年次金融資産レポートです。
+
+${report}`;
+
+  GmailApp.sendEmail(EMAIL_TO, subject, body);
+  return report;
+}
+
+function getAnnualReportIndividualJson() {
+  return convertSheetRangeToJson("年報個別", "A2:L5");
+}
+
+function convertSheetRangeToJson(sheetName, rangeA1) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    throw new Error(`${sheetName} シートが見つかりません`);
+  }
+
+  const values = sheet.getRange(rangeA1).getDisplayValues();
+  if (values.length === 0) {
+    return JSON.stringify({ sheetName, range: rangeA1, headers: [], rows: [] }, null, 2);
+  }
+
+  const rawHeaders = values[0];
+  const dateHeader = rawHeaders[0] || "date";
+  const headers = rawHeaders.slice(1).map((h, index) => h || `col${index + 1}`);
+
+  const rows = values.slice(1).map((row) => {
+    const item = {
+      [dateHeader]: row[0] || null,
+    };
+
+    row.slice(1).forEach((cell, colIndex) => {
+      item[headers[colIndex]] = parseSheetCellValue(cell);
+    });
+
+    return item;
+  });
+
+  return JSON.stringify({
+    sheetName,
+    range: rangeA1,
+    headers,
+    rows,
+  }, null, 2);
+}
+
+function parseSheetCellValue(value) {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return null;
+  }
+
+  const diffMatch = trimmed.match(/^([+-]¥?[\d,]+)\s*\(([^)]+)\)$/);
+  if (diffMatch) {
+    return {
+      raw: trimmed,
+      amount: Number(diffMatch[1].replace(/[¥,]/g, "")),
+      rate: diffMatch[2],
+    };
+  }
+
+  const currencyMatch = trimmed.match(/^([+-]¥?[\d,]+)$/);
+  if (currencyMatch) {
+    return Number(currencyMatch[1].replace(/[¥,]/g, ""));
+  }
+
+  return trimmed;
+}
+
+function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = "A2:L5") {
+  const json = convertSheetRangeToJson(sheetName, rangeA1);
+  const prompt = `
+あなたは金融資産レポートの編集者です。
+以下のJSONデータをもとに、年次の金融資産レポートを日本語で作成してください。
+
+条件:
+- 事実ベース
+- 金融レポート風
+- 投資助言禁止
+- 誇張禁止
+- 180〜240字程度
+
+JSONデータ:
+${json}
+`;
+
+  return generateTextWithGemini(prompt);
+}
+
+function generateTextWithGemini(prompt) {
+  const apiKey = PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY");
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY が設定されていません。");
+  }
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+  const payload = {
+    contents: [{
+      parts: [{ text: prompt }]
+    }]
+  };
+
+  const response = UrlFetchApp.fetch(url, {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify(payload)
+  });
+
+  const json = JSON.parse(response.getContentText());
+  return json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+}
 
 function generateComment(sheetName = "週報", reportType = "週報") {
 

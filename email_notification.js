@@ -301,6 +301,18 @@ function convertSheetRangeToJson(sheetName, rangeA1) {
     return JSON.stringify({ sheetName, range: rangeA1, headers: [], rows: [] }, null, 2);
   }
 
+  const formulaErrors = values
+    .flat()
+    .filter(value =>
+      /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NAME\?|NUM!|NULL!|ERROR!|LOADING\.\.\.|BLOCKED!|SPILL!|CALC!|UNKNOWN!)$/i
+        .test(value.trim())
+    );
+  if (formulaErrors.length > 0) {
+    throw new Error(
+      `${sheetName} ${rangeA1} に計算エラーが残っています: ${formulaErrors[0]}`
+    );
+  }
+
   const rawHeaders = values[0];
   const dateHeader = rawHeaders[0] || "date";
   const headers = rawHeaders.slice(1).map((h, index) => h || `col${index + 1}`);

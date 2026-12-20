@@ -308,7 +308,16 @@ function getLatestAnnualReportRange(sheetName = "年報個別") {
   }
 
   const headerRow = rows[latestGroup.startRow - 2];
-  if (!headerRow || typeof headerRow[0] !== "string" || !headerRow[0].trim()) {
+  const headers = headerRow
+    ? headerRow.slice(0, 12).map(value =>
+      typeof value === "string" ? value.trim() : ""
+    )
+    : [];
+  if (
+    headers.length !== 12 ||
+    headers.some(header => !header) ||
+    new Set(headers).size !== headers.length
+  ) {
     throw new Error(`${sheetName} シートの年報データの直前に見出し行が見つかりません`);
   }
 
@@ -557,39 +566,53 @@ function generateTextWithGemini(prompt) {
 }
 
 
-function getCompletedReportPeriod(reportType) {
-  const [year, month, day] = Utilities
-    .formatDate(new Date(), Session.getScriptTimeZone(), "yyyy,M,d")
-    .split(",")
-    .map(Number);
-  const today = new Date(Date.UTC(year, month - 1, day));
-  let startDate;
-  let endDate;
-
-  if (reportType === "月報") {
-    endDate = new Date(Date.UTC(year, month - 1, 0));
-    startDate = new Date(Date.UTC(
-      endDate.getUTCFullYear(),
-      endDate.getUTCMonth(),
-      1
-    ));
-  } else {
-    const monday = new Date(today);
-    monday.setUTCDate(monday.getUTCDate() - ((today.getUTCDay() + 6) % 7));
-    if (today.getUTCDay() >= 1 && today.getUTCDay() <= 5) {
-      monday.setUTCDate(monday.getUTCDate() - 7);
-    }
-    startDate = new Date(monday);
-    endDate = new Date(startDate);
-    endDate.setUTCDate(endDate.getUTCDate() + 4);
+function getComparisonPeriodFromTimeSeries(daysBack, reportType) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("時系列円");
+  if (!sheet) {
+    throw new Error("時系列円 シートが見つかりません");
   }
 
-  const formatDate = date => {
+  const lastRow = sheet.getLastRow();
+  if (lastRow === 0) {
+    throw new Error("時系列円 シートに日付データがありません");
+  }
+
+  const timezone = Session.getScriptTimeZone();
+  const timestamps = sheet.getRange(1, 1, lastRow, 1).getValues()
+    .map(([value]) => {
+      if (value instanceof Date && Number.isFinite(value.getTime())) {
+        const [year, month, day] = Utilities
+          .formatDate(value, timezone, "yyyy,M,d")
+          .split(",")
+          .map(Number);
+        return Date.UTC(year, month - 1, day);
+      }
+      return parseDateTimestamp(value);
+    })
+    .filter(timestamp => timestamp !== null)
+    .sort((a, b) => a - b);
+
+  if (timestamps.length === 0) {
+    throw new Error("時系列円 シートに有効な日付データがありません");
+  }
+
+  const latestTimestamp = timestamps[timestamps.length - 1];
+  const comparisonThreshold = latestTimestamp - daysBack * 24 * 60 * 60 * 1000;
+  const comparisonTimestamp = timestamps
+    .filter(timestamp => timestamp <= comparisonThreshold)
+    .pop();
+
+  if (comparisonTimestamp === undefined) {
+    throw new Error(`時系列円 シートに${reportType}の比較基準日がありません`);
+  }
+
+  const formatDate = timestamp => {
+    const date = new Date(timestamp);
     const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
     return `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日（${weekdays[date.getUTCDay()]}）`;
   };
 
-  return `${formatDate(startDate)}～${formatDate(endDate)}`;
+  return `${formatDate(comparisonTimestamp)}～${formatDate(latestTimestamp)}`;
 }
 
 
@@ -635,8 +658,17 @@ function generateComment(sheetName = "週報", reportType = "週報") {
     );
   }
 
-  // 商品行 (2～11行想定、合計除外)
-  const rows = values.slice(1, -1);
+  if (values.length < 3) {
+    throw new Error(`${sheetName} シートの商品データが不足しています`);
+  }
+
+  // 商品名のある行だけを商品データとして扱い、空行や小計行を除外する。
+  const rows = values
+    .slice(1, -1)
+    .filter(row => typeof row[nameCol] === "string" && row[nameCol].trim() !== "");
+  if (rows.length === 0) {
+    throw new Error(`${sheetName} シートに商品データがありません`);
+  }
 
   // 合計行
   const totalRow = values[values.length - 1];
@@ -666,7 +698,10 @@ function generateComment(sheetName = "週報", reportType = "週報") {
   const topLoss = movers[movers.length - 1] || { name: "", diff: 0 };
   const summaryLabel = reportType === "月報" ? "前月のまとめ" : "前週のまとめ";
   const compareLabel = diffCol >= 0 ? headers[diffCol] : "先週比";
-  const targetPeriod = getCompletedReportPeriod(reportType);
+  const targetPeriod = getComparisonPeriodFromTimeSeries(
+    reportType === "月報" ? 30 : 7,
+    reportType
+  );
 
 
   const prompt = `

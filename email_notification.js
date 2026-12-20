@@ -24,6 +24,8 @@ function sendReportByMail(sheetName, reportType) {
       : "今週のAIコメント生成は利用できませんでした。";
   }
 
+  const escapedComment = escapeHtml(comment).replace(/\r?\n/g, "<br>");
+
   let html = `
   <html>
   <head>
@@ -108,7 +110,7 @@ function sendReportByMail(sheetName, reportType) {
     ">
       ${reportType === "月報" ? "今月のまとめ" : "今週のまとめ"}
     </div>
-    ${comment}
+    ${escapedComment}
   </div>
 `;
 
@@ -135,18 +137,19 @@ function sendReportByMail(sheetName, reportType) {
 
   html += '<table>';
 
-  const diffColNames = ["先週比", "先月比", "前月比"];
-  const diffCol = diffColNames.reduce(
-    (acc, header) => acc >= 0 ? acc : values[0].indexOf(header),
-    -1
-  );
+  const diffColNames = reportType === "月報"
+    ? ["先月比", "前月比"]
+    : ["先週比"];
+  const diffCol = diffColNames
+    .map(header => values[0].indexOf(header))
+    .find(index => index >= 0) ?? -1;
 
   values.forEach((row, i) => {
     html += '<tr>';
 
     row.forEach((cell, col) => {
       if (i === 0) {
-        html += `<th>${cell}</th>`;
+        html += `<th>${escapeHtml(cell)}</th>`;
         return;
       }
 
@@ -168,7 +171,7 @@ function sendReportByMail(sheetName, reportType) {
         }
       }
 
-      html += `<td style="${style}">${cell}</td>`;
+      html += `<td style="${style}">${escapeHtml(cell)}</td>`;
     });
 
     html += '</tr>';
@@ -298,40 +301,166 @@ ${json}
   return generateTextWithGemini(prompt);
 }
 
+
 function generateTextWithGemini(prompt) {
-  const apiKey = PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY");
+  const apiKey = PropertiesService
+    .getScriptProperties()
+    .getProperty("GEMINI_API_KEY");
+
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY が設定されていません。");
   }
 
+  const model = "gemini-3.8-flash";
   const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const payload = {
     contents: [{
+      role: "user",
       parts: [{ text: prompt }]
-    }]
+    }],
+
+    // Google Search Groundingを有効化
+    tools: [{
+      google_search: {}
+    }],
+
+    generationConfig: {
+      temperature: 0.2
+    }
   };
 
   const response = UrlFetchApp.fetch(url, {
     method: "post",
     contentType: "application/json",
-    payload: JSON.stringify(payload)
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
   });
 
-  const json = JSON.parse(response.getContentText());
-  return json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+  const status = response.getResponseCode();
+  const body = response.getContentText();
+
+  if (status !== 200) {
+    throw new Error(
+      `Gemini API Error ${status}: ${body}`
+    );
+  }
+
+  const json = JSON.parse(body);
+  const candidate = json.candidates?.[0];
+
+  if (!candidate?.content?.parts) {
+    throw new Error("Geminiから有効な回答がありません。");
+  }
+
+  // 回答テキスト
+  const answer = candidate.content.parts
+    .map(part => part.text || "")
+    .join("")
+    .trim();
+
+  // Grounding情報
+  const grounding = candidate.groundingMetadata;
+
+  if (!grounding ||
+      !grounding.groundingChunks ||
+      grounding.groundingChunks.length === 0) {
+
+    const error = new Error(
+      "Google Searchが実行されたことを確認できません。"
+    );
+    error.name = "GeminiGroundingError";
+    throw error;
+  }
+
+  // 実際の検索クエリ
+  Logger.log("=== Google Search Queries ===");
+  Logger.log(JSON.stringify(
+    grounding.webSearchQueries || [],
+    null,
+    2
+  ));
+
+  // 検索ソース
+  Logger.log("=== Google Search Sources ===");
+
+  const sources = grounding.groundingChunks
+    .filter(chunk => chunk.web && chunk.web.uri)
+    .map(chunk => ({
+      title: chunk.web.title,
+      uri: chunk.web.uri
+    }));
+
+  Logger.log(JSON.stringify(sources, null, 2));
+
+  if (sources.length === 0) {
+    const error = new Error("検索ソースを取得できませんでした。");
+    error.name = "GeminiGroundingError";
+    throw error;
+  }
+
+  Logger.log("=== Gemini Answer ===");
+  Logger.log(answer);
+
+  const sourceText = sources
+    .map((source, index) =>
+      `${index + 1}. ${source.title || source.uri}: ${source.uri}`
+    )
+    .join("\n");
+
+  return `${answer}\n\n参考情報（Google Search）\n${sourceText}`;
 }
 
+
+function getCompletedReportPeriod(reportType) {
+  const [year, month, day] = Utilities
+    .formatDate(new Date(), Session.getScriptTimeZone(), "yyyy,M,d")
+    .split(",")
+    .map(Number);
+  const today = new Date(Date.UTC(year, month - 1, day));
+  let startDate;
+  let endDate;
+
+  if (reportType === "月報") {
+    endDate = new Date(Date.UTC(year, month - 1, 0));
+    startDate = new Date(Date.UTC(
+      endDate.getUTCFullYear(),
+      endDate.getUTCMonth(),
+      1
+    ));
+  } else {
+    const monday = new Date(today);
+    monday.setUTCDate(monday.getUTCDate() - ((today.getUTCDay() + 6) % 7));
+    if (today.getUTCDay() >= 1 && today.getUTCDay() <= 5) {
+      monday.setUTCDate(monday.getUTCDate() - 7);
+    }
+    startDate = new Date(monday);
+    endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 4);
+  }
+
+  const formatDate = date => {
+    const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
+    return `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日（${weekdays[date.getUTCDay()]}）`;
+  };
+
+  return `${formatDate(startDate)}～${formatDate(endDate)}`;
+}
+
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, character => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[character]);
+}
+
+
 function generateComment(sheetName = "週報", reportType = "週報") {
-
-  const apiKey = PropertiesService
-    .getScriptProperties()
-    .getProperty("GEMINI_API_KEY");
-
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
-
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(sheetName);
   if (!sheet) {
@@ -345,11 +474,12 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 
   const nameCol = headers.indexOf("商品名");
   const valueCol = headers.indexOf("市場価値円");
-  const diffColNames = ["先週比", "先月比", "前月比"];
-  const diffCol = diffColNames.reduce(
-    (acc, header) => acc >= 0 ? acc : headers.indexOf(header),
-    -1
-  );
+  const diffColNames = reportType === "月報"
+    ? ["先月比", "前月比"]
+    : ["先週比"];
+  const diffCol = diffColNames
+    .map(header => headers.indexOf(header))
+    .find(index => index >= 0) ?? -1;
 
   // 商品行 (2～11行想定、合計除外)
   const rows = values.slice(1, -1);
@@ -382,22 +512,53 @@ function generateComment(sheetName = "週報", reportType = "週報") {
   const topLoss = movers[movers.length - 1] || { name: "", diff: 0 };
   const summaryLabel = reportType === "月報" ? "今月のまとめ" : "今週のまとめ";
   const compareLabel = diffCol >= 0 ? headers[diffCol] : "先週比";
+  const targetPeriod = getCompletedReportPeriod(reportType);
+
 
   const prompt = `
-あなたは金融レポート編集者です。
+あなたは金融市場を専門とするリサーチアナリストです。
 
-以下データを基に、
-投資${reportType}の「${summaryLabel}」を
-200～300字で日本語で書いてください。
+以下の資産データをもとに、投資${reportType}の
+「${summaryLabel}」を200～300字程度の日本語で作成してください。
 
-条件:
-- 事実ベース
-- 金融レポート風
-- 投資助言禁止
-- 誇張禁止
-- 月報の場合はこの1カ月の市場の動向、週報の場合はこの1週間の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、企業業績等）
+【重要：Web検索必須】
 
-データ:
+Google Searchを使用して、対象期間の実際の金融市場ニュースを調査してください。
+
+対象期間：
+${targetPeriod}
+
+必ず以下を調査してください。
+
+1. 米国株式市場
+   - S&P500、NASDAQ、NYダウの動向
+   - 主要企業決算、AI・半導体関連ニュース
+   - インフレ、FRB、米国金利の動向
+
+2. 新興国市場
+   - 中国経済・中国株の動向
+   - ドル高・ドル安の影響
+   - 新興国市場に影響した具体的ニュース
+
+3. 日本市場
+   - 日経平均、TOPIXの動向
+   - 日銀政策、為替の影響
+
+【分析ルール】
+
+- 必ず実際のニュース検索結果に基づいて記述する。
+- ニュースの発生日と公開日を確認する。
+- 市場の上昇・下落を説明する際は具体的な根拠を示す。
+- 市場データが確認できない場合、騰落率を推測しない。
+- 事実と推測を区別する。
+- 一般論を実際に起きたニュースのように記述しない。
+- 検索結果が不十分なら無理に市場動向を説明しない。
+
+【出典】
+重要なニュースについて、情報源の媒体名とURLを回答に含めること。
+
+【資産データ】
+
 総資産: ${totalValue}
 ${compareLabel}: ${totalDiff}
 
@@ -406,26 +567,13 @@ ${topGain.name} ${topGain.diff}
 
 下落寄与:
 ${topLoss.name} ${topLoss.diff}
+
+【出力】
+資産データと市場ニュースを関連付けた金融レポートを作成してください。
+投資助言は禁止。誇張は禁止。
 `;
 
-  const payload = {
-    contents: [{
-      parts: [{
-        text: prompt
-      }]
-    }]
-  };
-
-  const response = UrlFetchApp.fetch(url, {
-    method: "post",
-    contentType: "application/json",
-    payload: JSON.stringify(payload)
-  });
-
-  const json = JSON.parse(response.getContentText());
-
-  return json.candidates[0]
-    .content.parts[0].text.trim();
+  return generateTextWithGemini(prompt);
 }
 
 
@@ -438,6 +586,9 @@ function retryWithBackoff(fn, maxRetries = 5) {
       return fn();
     }
     catch (e) {
+      if (e && e.name === "GeminiGroundingError") {
+        throw e;
+      }
 
       Logger.log(
         `AI call failed attempt=${attempt + 1} error=${e}`
@@ -448,7 +599,7 @@ function retryWithBackoff(fn, maxRetries = 5) {
         throw e;
       }
 
-      // 1s → 2s → 4s → 8s → 16s
+      // 8s → 16s → 32s → 64s → 128s
       const waitMs =
         Math.pow(2, attempt) * 1000 * 8 +
         Math.floor(Math.random() * 500); // jitter

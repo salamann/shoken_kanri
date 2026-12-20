@@ -360,6 +360,10 @@ function generateTextWithGemini(prompt) {
     .join("")
     .trim();
 
+  if (!answer) {
+    throw new Error("Geminiから空の回答が返されました。");
+  }
+
   // Grounding情報
   const grounding = candidate.groundingMetadata;
 

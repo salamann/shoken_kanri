@@ -20,8 +20,8 @@ function sendReportByMail(sheetName, reportType) {
   catch (e) {
     Logger.log(`AI generation failed: ${e}`);
     comment = reportType === "月報"
-      ? "今月のAIコメント生成は利用できませんでした。"
-      : "今週のAIコメント生成は利用できませんでした。";
+      ? "前月のAIコメント生成は利用できませんでした。"
+      : "前週のAIコメント生成は利用できませんでした。";
   }
 
   const escapedComment = escapeHtml(comment).replace(/\r?\n/g, "<br>");
@@ -108,7 +108,7 @@ function sendReportByMail(sheetName, reportType) {
       margin-bottom:6px;
       color:#1a73e8;
     ">
-      ${reportType === "月報" ? "今月のまとめ" : "今週のまとめ"}
+      ${reportType === "月報" ? "前月のまとめ" : "前週のまとめ"}
     </div>
     ${escapedComment}
   </div>
@@ -203,19 +203,90 @@ function sendMonthlyReportByMail() {
   sendReportByMail("月報", "月報");
 }
 
-function sendAnnualAssetReportByMail(sheetName = "年報個別", rangeA1 = "A7:L10") {
-  const report = generateAnnualAssetReport(sheetName, rangeA1);
-  const subject = `${sheetName} 年次金融資産レポート`;
-  const body = `以下は ${sheetName} の年次金融資産レポートです。
+function sendAnnualAssetReportByMail(sheetName = "年報個別", rangeA1 = null) {
+  let report;
+  let generationFailed = false;
 
-${report}`;
+  try {
+    report = generateAnnualAssetReport(sheetName, rangeA1);
+  } catch (e) {
+    Logger.log(`Annual AI generation failed: ${e}`);
+    report = "年次金融資産レポートの生成に失敗しました。詳細はGASの実行ログをご確認ください。";
+    generationFailed = true;
+  }
+
+  const subject = `${sheetName} 年次金融資産レポート`;
+  const body = generationFailed
+    ? `${sheetName} の年次金融資産レポート生成に失敗しました。\n\n${report}`
+    : `以下は ${sheetName} の年次金融資産レポートです。\n\n${report}`;
 
   GmailApp.sendEmail(EMAIL_TO, subject, body);
   return report;
 }
 
 function getAnnualReportIndividualJson() {
-  return convertSheetRangeToJson("年報個別", "A2:L5");
+  return convertSheetRangeToJson(
+    "年報個別",
+    getLatestAnnualReportRange("年報個別")
+  );
+}
+
+function getLatestAnnualReportRange(sheetName = "年報個別") {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
+  if (!sheet) {
+    throw new Error(`${sheetName} シートが見つかりません`);
+  }
+
+  const rows = sheet.getDataRange().getValues();
+  const dateGroups = [];
+  let currentGroup = null;
+
+  rows.forEach((row, index) => {
+    const value = row[0];
+    const textDateMatch = typeof value === "string"
+      ? value.trim().match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/)
+      : null;
+    const timestamp = value instanceof Date
+      ? value.getTime()
+      : textDateMatch
+        ? Date.UTC(
+          Number(textDateMatch[1]),
+          Number(textDateMatch[2]) - 1,
+          Number(textDateMatch[3])
+        )
+        : NaN;
+
+    if (!Number.isFinite(timestamp)) {
+      currentGroup = null;
+      return;
+    }
+
+    const rowNumber = index + 1;
+    if (currentGroup && rowNumber === currentGroup.endRow + 1) {
+      currentGroup.endRow = rowNumber;
+      currentGroup.endDate = timestamp;
+      currentGroup.count++;
+      return;
+    }
+
+    currentGroup = {
+      startRow: rowNumber,
+      endRow: rowNumber,
+      endDate: timestamp,
+      count: 1
+    };
+    dateGroups.push(currentGroup);
+  });
+
+  const latestGroup = dateGroups
+    .filter(group => group.count >= 2)
+    .sort((a, b) => b.endDate - a.endDate)[0];
+
+  if (!latestGroup) {
+    throw new Error(`${sheetName} シートに年報対象期間の日付行が見つかりません`);
+  }
+
+  return `A${latestGroup.startRow - 1}:L${latestGroup.endRow + 1}`;
 }
 
 function convertSheetRangeToJson(sheetName, rangeA1) {
@@ -281,18 +352,37 @@ function parseSheetCellValue(value) {
   return trimmed;
 }
 
-function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = "A2:L5") {
-  const json = convertSheetRangeToJson(sheetName, rangeA1);
+function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = null) {
+  const reportRange = rangeA1 || getLatestAnnualReportRange(sheetName);
+  const json = convertSheetRangeToJson(sheetName, reportRange);
+  const reportData = JSON.parse(json);
+  const dateKey = reportData.rows.length > 0
+    ? Object.keys(reportData.rows[0])[0]
+    : null;
+  const dates = dateKey
+    ? reportData.rows
+      .map(row => row[dateKey])
+      .filter(value => typeof value === "string" && value.trim())
+    : [];
+
+  if (dates.length < 2) {
+    throw new Error(`${sheetName} ${reportRange} から年報対象期間を判定できません`);
+  }
+
+  const targetPeriod = `${dates[0]}～${dates[dates.length - 1]}`;
   const prompt = `
 あなたは金融資産レポートの編集者です。
 以下のJSONデータをもとに、年次の金融資産レポートを日本語で作成してください。
+
+対象期間：
+${targetPeriod}
 
 条件:
 - 事実ベース
 - 金融レポート風
 - 投資助言禁止
 - 誇張禁止
-- この1年の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、等）
+- 対象期間中の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、等）
 - 市場休場日を考慮し、実際に取引が行われた日の市場データを使用してください。
 - 対象期間外に公開されたニュースを、対象期間中の出来事として扱わないでください。
 
@@ -519,7 +609,7 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 
   const topGain = movers[0] || { name: "", diff: 0 };
   const topLoss = movers[movers.length - 1] || { name: "", diff: 0 };
-  const summaryLabel = reportType === "月報" ? "今月のまとめ" : "今週のまとめ";
+  const summaryLabel = reportType === "月報" ? "前月のまとめ" : "前週のまとめ";
   const compareLabel = diffCol >= 0 ? headers[diffCol] : "先週比";
   const targetPeriod = getCompletedReportPeriod(reportType);
 

@@ -480,9 +480,11 @@ function generateTextWithGemini(prompt) {
   const body = response.getContentText();
 
   if (status !== 200) {
-    throw new Error(
+    const error = new Error(
       `Gemini API Error ${status}: ${body}`
     );
+    error.status = status;
+    throw error;
   }
 
   const json = JSON.parse(body);
@@ -613,6 +615,9 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 
   // ヘッダ
   const headers = values[0];
+  if (!headers) {
+    throw new Error(`${sheetName} シートにヘッダー行がありません`);
+  }
 
   const nameCol = headers.indexOf("商品名");
   const valueCol = headers.indexOf("市場価値円");
@@ -622,6 +627,13 @@ function generateComment(sheetName = "週報", reportType = "週報") {
   const diffCol = diffColNames
     .map(header => headers.indexOf(header))
     .find(index => index >= 0) ?? -1;
+
+  if (nameCol < 0 || valueCol < 0 || diffCol < 0) {
+    throw new Error(
+      `${sheetName} シートに必要な列がありません。` +
+      `商品名=${nameCol}, 市場価値円=${valueCol}, 比較列=${diffCol}`
+    );
+  }
 
   // 商品行 (2～11行想定、合計除外)
   const rows = values.slice(1, -1);
@@ -731,6 +743,15 @@ function retryWithBackoff(fn, maxRetries = 4) {
     }
     catch (e) {
       if (e && e.name === "GeminiGroundingError") {
+        throw e;
+      }
+
+      const retryableStatuses = [408, 429, 500, 502, 503, 504];
+      if (
+        e &&
+        Number.isInteger(e.status) &&
+        !retryableStatuses.includes(e.status)
+      ) {
         throw e;
       }
 

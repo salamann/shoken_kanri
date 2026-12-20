@@ -231,6 +231,39 @@ function getAnnualReportIndividualJson() {
   );
 }
 
+function parseDateTimestamp(value) {
+  if (value instanceof Date) {
+    const timestamp = value.getTime();
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const match = value.trim().match(/^(\d{4})([/-])(\d{1,2})\2(\d{1,2})$/);
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[3]);
+  const day = Number(match[4]);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return date.getTime();
+}
+
 function getLatestAnnualReportRange(sheetName = "年報個別") {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
   if (!sheet) {
@@ -242,21 +275,9 @@ function getLatestAnnualReportRange(sheetName = "年報個別") {
   let currentGroup = null;
 
   rows.forEach((row, index) => {
-    const value = row[0];
-    const textDateMatch = typeof value === "string"
-      ? value.trim().match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/)
-      : null;
-    const timestamp = value instanceof Date
-      ? value.getTime()
-      : textDateMatch
-        ? Date.UTC(
-          Number(textDateMatch[1]),
-          Number(textDateMatch[2]) - 1,
-          Number(textDateMatch[3])
-        )
-        : NaN;
+    const timestamp = parseDateTimestamp(row[0]);
 
-    if (!Number.isFinite(timestamp)) {
+    if (timestamp === null) {
       currentGroup = null;
       return;
     }
@@ -264,7 +285,7 @@ function getLatestAnnualReportRange(sheetName = "年報個別") {
     const rowNumber = index + 1;
     if (currentGroup && rowNumber === currentGroup.endRow + 1) {
       currentGroup.endRow = rowNumber;
-      currentGroup.endDate = timestamp;
+      currentGroup.latestDate = Math.max(currentGroup.latestDate, timestamp);
       currentGroup.count++;
       return;
     }
@@ -272,7 +293,7 @@ function getLatestAnnualReportRange(sheetName = "年報個別") {
     currentGroup = {
       startRow: rowNumber,
       endRow: rowNumber,
-      endDate: timestamp,
+      latestDate: timestamp,
       count: 1
     };
     dateGroups.push(currentGroup);
@@ -280,13 +301,18 @@ function getLatestAnnualReportRange(sheetName = "年報個別") {
 
   const latestGroup = dateGroups
     .filter(group => group.count >= 2)
-    .sort((a, b) => b.endDate - a.endDate)[0];
+    .sort((a, b) => b.latestDate - a.latestDate)[0];
 
   if (!latestGroup) {
     throw new Error(`${sheetName} シートに年報対象期間の日付行が見つかりません`);
   }
 
-  return `A${latestGroup.startRow - 1}:L${latestGroup.endRow + 1}`;
+  const headerRow = rows[latestGroup.startRow - 2];
+  if (!headerRow || typeof headerRow[0] !== "string" || !headerRow[0].trim()) {
+    throw new Error(`${sheetName} シートの年報データの直前に見出し行が見つかりません`);
+  }
+
+  return `A${latestGroup.startRow - 1}:L${latestGroup.endRow}`;
 }
 
 function convertSheetRangeToJson(sheetName, rangeA1) {
@@ -304,7 +330,7 @@ function convertSheetRangeToJson(sheetName, rangeA1) {
   const formulaErrors = values
     .flat()
     .filter(value =>
-      /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NAME\?|NUM!|NULL!|ERROR!|LOADING\.\.\.|BLOCKED!|SPILL!|CALC!|UNKNOWN!)$/i
+      /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NAME\?|NUM!|NULL!|ERROR!|GETTING_DATA|LOADING\.\.\.|BLOCKED!|SPILL!|CALC!|UNKNOWN!)$/i
         .test(value.trim())
     );
   if (formulaErrors.length > 0) {
@@ -374,14 +400,19 @@ function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = null) {
   const dates = dateKey
     ? reportData.rows
       .map(row => row[dateKey])
-      .filter(value => typeof value === "string" && value.trim())
+      .filter(value => typeof value === "string" && parseDateTimestamp(value) !== null)
+      .map(value => value.trim())
     : [];
 
   if (dates.length < 2) {
     throw new Error(`${sheetName} ${reportRange} から年報対象期間を判定できません`);
   }
 
-  const targetPeriod = `${dates[0]}～${dates[dates.length - 1]}`;
+  const timestamps = dates.map(parseDateTimestamp);
+  const minDate = new Date(Math.min(...timestamps));
+  const maxDate = new Date(Math.max(...timestamps));
+  const formatDate = date => Utilities.formatDate(date, "UTC", "yyyy/MM/dd");
+  const targetPeriod = `${formatDate(minDate)}～${formatDate(maxDate)}`;
   const prompt = `
 あなたは金融資産レポートの編集者です。
 以下のJSONデータをもとに、年次の金融資産レポートを日本語で作成してください。

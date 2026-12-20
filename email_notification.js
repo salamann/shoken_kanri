@@ -293,12 +293,17 @@ function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = "A2:L5"
 - 投資助言禁止
 - 誇張禁止
 - この1年の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、等）
+- 市場休場日を考慮し、実際に取引が行われた日の市場データを使用してください。
+- 対象期間外に公開されたニュースを、対象期間中の出来事として扱わないでください。
 
 JSONデータ:
 ${json}
 `;
 
-  return generateTextWithGemini(prompt);
+  return retryWithBackoff(
+    () => generateTextWithGemini(prompt),
+    4
+  );
 }
 
 
@@ -552,6 +557,8 @@ ${targetPeriod}
 
 - 必ず実際のニュース検索結果に基づいて記述する。
 - ニュースの発生日と公開日を確認する。
+- 対象期間中の市場休場日を考慮し、実際に取引が行われた日の市場データを使用する。
+- 対象期間外に公開されたニュースを、対象期間中の出来事として扱わない。
 - 市場の上昇・下落を説明する際は具体的な根拠を示す。
 - 市場データが確認できない場合、騰落率を推測しない。
 - 事実と推測を区別する。
@@ -582,7 +589,7 @@ ${topLoss.name} ${topLoss.diff}
 
 
 
-function retryWithBackoff(fn, maxRetries = 5) {
+function retryWithBackoff(fn, maxRetries = 4) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
 
@@ -603,7 +610,7 @@ function retryWithBackoff(fn, maxRetries = 5) {
         throw e;
       }
 
-      // 8s → 16s → 32s → 64s → 128s
+      // 8s → 16s → 32s → 64s
       const waitMs =
         Math.pow(2, attempt) * 1000 * 8 +
         Math.floor(Math.random() * 500); // jitter

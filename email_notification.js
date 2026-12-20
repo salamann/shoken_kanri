@@ -200,7 +200,7 @@ function sendMonthlyReportByMail() {
   sendReportByMail("月報", "月報");
 }
 
-function sendAnnualAssetReportByMail(sheetName = "年報個別", rangeA1 = "A2:L5") {
+function sendAnnualAssetReportByMail(sheetName = "年報個別", rangeA1 = "A7:L10") {
   const report = generateAnnualAssetReport(sheetName, rangeA1);
   const subject = `${sheetName} 年次金融資産レポート`;
   const body = `以下は ${sheetName} の年次金融資産レポートです。
@@ -289,7 +289,7 @@ function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = "A2:L5"
 - 金融レポート風
 - 投資助言禁止
 - 誇張禁止
-- 180〜240字程度
+- この1年の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、等）
 
 JSONデータ:
 ${json}
@@ -305,7 +305,7 @@ function generateTextWithGemini(prompt) {
   }
 
   const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
 
   const payload = {
     contents: [{
@@ -330,7 +330,7 @@ function generateComment(sheetName = "週報", reportType = "週報") {
     .getProperty("GEMINI_API_KEY");
 
   const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(sheetName);
@@ -388,13 +388,14 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 
 以下データを基に、
 投資${reportType}の「${summaryLabel}」を
-80〜120字で日本語で書いてください。
+200～300字で日本語で書いてください。
 
 条件:
 - 事実ベース
 - 金融レポート風
 - 投資助言禁止
 - 誇張禁止
+- 月報の場合はこの1カ月の市場の動向、週報の場合はこの1週間の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、企業業績等）
 
 データ:
 総資産: ${totalValue}

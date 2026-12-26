@@ -579,13 +579,13 @@ ${JSON.stringify(newsItems, null, 2)}
 `;
 
   return retryWithBackoff(
-    () => generateTextWithGemini(prompt, newsItems),
+    () => generateTextWithGemini(prompt),
     4
   );
 }
 
 
-function generateTextWithGemini(prompt, newsItems) {
+function generateTextWithGemini(prompt) {
   const apiKey = PropertiesService
     .getScriptProperties()
     .getProperty("GEMINI_API_KEY");
@@ -646,13 +646,7 @@ function generateTextWithGemini(prompt, newsItems) {
   Logger.log("=== Gemini Answer ===");
   Logger.log(answer);
 
-  const sourceText = newsItems
-    .map((source, index) =>
-      `${index + 1}. ${source.date} ${source.source}: ${source.title}\n${source.url}`
-    )
-    .join("\n");
-
-  return `${answer}\n\n参考情報（ニュースシートのRSS）\n${sourceText}`;
+  return answer;
 }
 
 
@@ -842,10 +836,6 @@ ${targetPeriod.label}
 - 事実と推測を区別する。
 - 一般論を実際に起きたニュースのように記述しない。
 - RSS記事だけでは説明できない市場について、無理に動向を説明しない。
-
-【出典】
-重要なニュースについて、ニュースシートの記事タイトルとURLを回答に含めること。
-
 ニュースシートのRSS記事:
 ${JSON.stringify(newsItems, null, 2)}
 
@@ -865,7 +855,7 @@ ${topLoss.name} ${topLoss.diff}
 投資助言は禁止。誇張は禁止。
 `;
 
-  return generateTextWithGemini(prompt, newsItems);
+  return generateTextWithGemini(prompt);
 }
 
 

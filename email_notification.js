@@ -264,6 +264,133 @@ function parseDateTimestamp(value) {
   return date.getTime();
 }
 
+function parseNewsDateTimestamp(value) {
+  if (value instanceof Date) {
+    if (!Number.isFinite(value.getTime())) {
+      return null;
+    }
+
+    return parseDateTimestamp(
+      Utilities.formatDate(value, Session.getScriptTimeZone(), "yyyy/MM/dd")
+    );
+  }
+
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const dateOnlyTimestamp = parseDateTimestamp(value);
+  if (dateOnlyTimestamp !== null) {
+    return dateOnlyTimestamp;
+  }
+
+  const timestamp = Date.parse(value.trim());
+  if (!Number.isFinite(timestamp)) {
+    return null;
+  }
+
+  return parseDateTimestamp(
+    Utilities.formatDate(
+      new Date(timestamp),
+      Session.getScriptTimeZone(),
+      "yyyy/MM/dd"
+    )
+  );
+}
+
+function getNewsItemsForPeriod(startTimestamp, endTimestamp, targetPeriod) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("ニュース");
+  if (!sheet) {
+    throw new Error("ニュース シートが見つかりません");
+  }
+
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) {
+    throw new Error("ニュース シートにRSS記事がありません");
+  }
+
+  const formulaError = values
+    .flat()
+    .find(value =>
+      typeof value === "string" &&
+      /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NAME\?|NUM!|NULL!|ERROR!|GETTING_DATA|LOADING\.\.\.|BLOCKED!|SPILL!|CALC!|UNKNOWN!)$/i
+        .test(value.trim())
+    );
+  if (formulaError) {
+    throw new Error(`ニュース シートのRSS取得に失敗しています: ${formulaError}`);
+  }
+
+  const headers = values[0].map(value =>
+    typeof value === "string" ? value.trim().toLowerCase() : ""
+  );
+  const findHeader = pattern => headers.findIndex(header => pattern.test(header));
+  const titleIndex = findHeader(/title|headline|タイトル|見出し/);
+  const urlIndex = findHeader(/url|link|リンク|記事url/);
+  const dateIndex = findHeader(/date|created|published|日時|日付|公開日|投稿日/);
+  const sourceIndex = findHeader(/author|source|publisher|媒体|出典/);
+  const summaryIndex = findHeader(/summary|description|概要|要約|説明/);
+  const resolvedTitleIndex = titleIndex >= 0 ? titleIndex : 0;
+
+  const items = [];
+  const seenUrls = new Set();
+  let skippedRows = 0;
+
+  values.slice(1).forEach(row => {
+    if (!row.some(value => String(value ?? "").trim() !== "")) {
+      return;
+    }
+
+    const title = String(row[resolvedTitleIndex] ?? "").trim();
+    const urlValue = urlIndex >= 0 ? row[urlIndex] : null;
+    const url = /^https?:\/\//i.test(String(urlValue ?? "").trim())
+      ? String(urlValue).trim()
+      : row.map(value => String(value ?? "").trim())
+        .find(value => /^https?:\/\//i.test(value));
+    const dateValue = dateIndex >= 0 ? row[dateIndex] : null;
+    const dateTimestamp = parseNewsDateTimestamp(dateValue) ??
+      row.map(parseNewsDateTimestamp).find(timestamp => timestamp !== null);
+
+    if (!title || !url || dateTimestamp === undefined || dateTimestamp === null) {
+      skippedRows++;
+      return;
+    }
+
+    if (
+      dateTimestamp < startTimestamp ||
+      dateTimestamp > endTimestamp ||
+      seenUrls.has(url)
+    ) {
+      return;
+    }
+
+    seenUrls.add(url);
+    const sourceValue = sourceIndex >= 0
+      ? String(row[sourceIndex] ?? "").trim()
+      : "";
+    const source = sourceValue || url.match(/^https?:\/\/([^/?#]+)/i)?.[1] || url;
+    const summary = summaryIndex >= 0
+      ? String(row[summaryIndex] ?? "").trim()
+      : "";
+
+    items.push({
+      date: Utilities.formatDate(new Date(dateTimestamp), "UTC", "yyyy/MM/dd"),
+      source,
+      title,
+      summary,
+      url
+    });
+  });
+
+  if (skippedRows > 0) {
+    Logger.log(`Skipped ${skippedRows} RSS rows with missing title, URL, or date`);
+  }
+  if (items.length === 0) {
+    throw new Error(`ニュース シートに対象期間内の記事がありません: ${targetPeriod}`);
+  }
+
+  return items;
+}
+
 function getLatestAnnualReportRange(sheetName = "年報個別") {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
   if (!sheet) {
@@ -422,6 +549,11 @@ function generateAnnualAssetReport(sheetName = "年報個別", rangeA1 = null) {
   const maxDate = new Date(Math.max(...timestamps));
   const formatDate = date => Utilities.formatDate(date, "UTC", "yyyy/MM/dd");
   const targetPeriod = `${formatDate(minDate)}～${formatDate(maxDate)}`;
+  const newsItems = getNewsItemsForPeriod(
+    minDate.getTime(),
+    maxDate.getTime(),
+    targetPeriod
+  );
   const prompt = `
 あなたは金融資産レポートの編集者です。
 以下のJSONデータをもとに、年次の金融資産レポートを日本語で作成してください。
@@ -437,19 +569,23 @@ ${targetPeriod}
 - 対象期間中の市場の動向を添えてください。（例：FOMC、日銀政策決定会合、大統領発言、主要なセクター動向、○○ショック、等）
 - 市場休場日を考慮し、実際に取引が行われた日の市場データを使用してください。
 - 対象期間外に公開されたニュースを、対象期間中の出来事として扱わないでください。
+- ニュースシートにある記事だけを根拠にし、記載のないニュースや市場データを推測しないでください。
 
 JSONデータ:
 ${json}
+
+ニュースシートのRSS記事:
+${JSON.stringify(newsItems, null, 2)}
 `;
 
   return retryWithBackoff(
-    () => generateTextWithGemini(prompt),
+    () => generateTextWithGemini(prompt, newsItems),
     4
   );
 }
 
 
-function generateTextWithGemini(prompt) {
+function generateTextWithGemini(prompt, newsItems) {
   const apiKey = PropertiesService
     .getScriptProperties()
     .getProperty("GEMINI_API_KEY");
@@ -467,12 +603,6 @@ function generateTextWithGemini(prompt) {
       role: "user",
       parts: [{ text: prompt }]
     }],
-
-    // Google Search Groundingを有効化
-    tools: [{
-      google_search: {}
-    }],
-
     generationConfig: {
       temperature: 0.2
     }
@@ -513,56 +643,16 @@ function generateTextWithGemini(prompt) {
     throw new Error("Geminiから空の回答が返されました。");
   }
 
-  // Grounding情報
-  const grounding = candidate.groundingMetadata;
-
-  if (!grounding ||
-      !grounding.groundingChunks ||
-      grounding.groundingChunks.length === 0) {
-
-    const error = new Error(
-      "Google Searchが実行されたことを確認できません。"
-    );
-    error.name = "GeminiGroundingError";
-    throw error;
-  }
-
-  // 実際の検索クエリ
-  Logger.log("=== Google Search Queries ===");
-  Logger.log(JSON.stringify(
-    grounding.webSearchQueries || [],
-    null,
-    2
-  ));
-
-  // 検索ソース
-  Logger.log("=== Google Search Sources ===");
-
-  const sources = grounding.groundingChunks
-    .filter(chunk => chunk.web && chunk.web.uri)
-    .map(chunk => ({
-      title: chunk.web.title,
-      uri: chunk.web.uri
-    }));
-
-  Logger.log(JSON.stringify(sources, null, 2));
-
-  if (sources.length === 0) {
-    const error = new Error("検索ソースを取得できませんでした。");
-    error.name = "GeminiGroundingError";
-    throw error;
-  }
-
   Logger.log("=== Gemini Answer ===");
   Logger.log(answer);
 
-  const sourceText = sources
+  const sourceText = newsItems
     .map((source, index) =>
-      `${index + 1}. ${source.title || source.uri}: ${source.uri}`
+      `${index + 1}. ${source.date} ${source.source}: ${source.title}\n${source.url}`
     )
     .join("\n");
 
-  return `${answer}\n\n参考情報（Google Search）\n${sourceText}`;
+  return `${answer}\n\n参考情報（ニュースシートのRSS）\n${sourceText}`;
 }
 
 
@@ -612,7 +702,11 @@ function getComparisonPeriodFromTimeSeries(daysBack, reportType) {
     return `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日（${weekdays[date.getUTCDay()]}）`;
   };
 
-  return `${formatDate(comparisonTimestamp)}～${formatDate(latestTimestamp)}`;
+  return {
+    startTimestamp: comparisonTimestamp,
+    endTimestamp: latestTimestamp,
+    label: `${formatDate(comparisonTimestamp)}～${formatDate(latestTimestamp)}`
+  };
 }
 
 
@@ -702,7 +796,11 @@ function generateComment(sheetName = "週報", reportType = "週報") {
     reportType === "月報" ? 30 : 7,
     reportType
   );
-
+  const newsItems = getNewsItemsForPeriod(
+    targetPeriod.startTimestamp,
+    targetPeriod.endTimestamp,
+    targetPeriod.label
+  );
 
   const prompt = `
 あなたは金融市場を専門とするリサーチアナリストです。
@@ -710,14 +808,14 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 以下の資産データをもとに、投資${reportType}の
 「${summaryLabel}」を200～300字程度の日本語で作成してください。
 
-【重要：Web検索必須】
-
-Google Searchを使用して、対象期間の実際の金融市場ニュースを調査してください。
+【ニュース情報】
+以下のニュースシートのRSS記事を使って、対象期間の市場動向を説明してください。
 
 対象期間：
-${targetPeriod}
+${targetPeriod.label}
 
-必ず以下を調査してください。
+以下の市場について、RSS記事に根拠がある範囲で説明してください。
+記事がない市場については触れないでください。
 
 1. 米国株式市場
    - S&P500、NASDAQ、NYダウの動向
@@ -735,7 +833,7 @@ ${targetPeriod}
 
 【分析ルール】
 
-- 必ず実際のニュース検索結果に基づいて記述する。
+- ニュースシートの記事だけを根拠にし、記載のないニュースや市場データを推測しない。
 - ニュースの発生日と公開日を確認する。
 - 対象期間中の市場休場日を考慮し、実際に取引が行われた日の市場データを使用する。
 - 対象期間外に公開されたニュースを、対象期間中の出来事として扱わない。
@@ -743,10 +841,13 @@ ${targetPeriod}
 - 市場データが確認できない場合、騰落率を推測しない。
 - 事実と推測を区別する。
 - 一般論を実際に起きたニュースのように記述しない。
-- 検索結果が不十分なら無理に市場動向を説明しない。
+- RSS記事だけでは説明できない市場について、無理に動向を説明しない。
 
 【出典】
-重要なニュースについて、情報源の媒体名とURLを回答に含めること。
+重要なニュースについて、ニュースシートの記事タイトルとURLを回答に含めること。
+
+ニュースシートのRSS記事:
+${JSON.stringify(newsItems, null, 2)}
 
 【資産データ】
 
@@ -764,7 +865,7 @@ ${topLoss.name} ${topLoss.diff}
 投資助言は禁止。誇張は禁止。
 `;
 
-  return generateTextWithGemini(prompt);
+  return generateTextWithGemini(prompt, newsItems);
 }
 
 
@@ -777,10 +878,6 @@ function retryWithBackoff(fn, maxRetries = 4) {
       return fn();
     }
     catch (e) {
-      if (e && e.name === "GeminiGroundingError") {
-        throw e;
-      }
-
       const retryableStatuses = [408, 429, 500, 502, 503, 504];
       if (
         e &&

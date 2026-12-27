@@ -786,6 +786,9 @@ function generateComment(sheetName = "週報", reportType = "週報") {
   const topLoss = movers[movers.length - 1] || { name: "", diff: 0 };
   const summaryLabel = reportType === "月報" ? "前月のまとめ" : "前週のまとめ";
   const compareLabel = diffCol >= 0 ? headers[diffCol] : "先週比";
+  const assetMovements = rows.map(row =>
+    `${row[nameCol]}: 市場価値円=${row[valueCol]}, ${compareLabel}=${row[diffCol]}`
+  );
   const targetPeriod = getComparisonPeriodFromTimeSeries(
     reportType === "月報" ? 30 : 7,
     reportType
@@ -800,7 +803,8 @@ function generateComment(sheetName = "週報", reportType = "週報") {
 あなたは金融市場を専門とするリサーチアナリストです。
 
 以下の資産データをもとに、投資${reportType}の
-「${summaryLabel}」を200～300字程度の日本語で作成してください。
+「${summaryLabel}」を日本語で作成してください。
+200～300字程度を目安とし、資産数が多い場合はすべての資産に触れるために必要な長さにしてください。
 
 【ニュース情報】
 以下のニュースシートのRSS記事を使って、対象期間の市場動向を説明してください。
@@ -844,6 +848,9 @@ ${JSON.stringify(newsItems, null, 2)}
 総資産: ${totalValue}
 ${compareLabel}: ${totalDiff}
 
+各資産の市場価値と増減:
+${assetMovements.join("\n")}
+
 上昇寄与:
 ${topGain.name} ${topGain.diff}
 
@@ -851,6 +858,7 @@ ${topGain.name} ${topGain.diff}
 ${topLoss.name} ${topLoss.diff}
 
 【出力】
+総資産の現在額と${compareLabel}を評価し、各資産についても名前と増減を漏れなく取り上げてください。
 資産データと市場ニュースを関連付けた金融レポートを作成してください。
 投資助言は禁止。誇張は禁止。
 `;
